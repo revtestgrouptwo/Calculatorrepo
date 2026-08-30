@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Add it up. | A simple calculator",
-  description: "A responsive, friendly calculator for adding two numbers.",
+  title: "Credence | Lending operations",
+  description: "A calm, focused workspace for credit decisions and loan servicing.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

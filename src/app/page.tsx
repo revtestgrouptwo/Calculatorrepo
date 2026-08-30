@@ -1,119 +1,59 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 
-function playTone(frequency: number, duration = 0.12) {
-  if (typeof window === "undefined") return;
+type Borrower = { id: number; name: string; email: string; phone: string; address: string };
+type Application = { application: { id: number; borrowerId: number; requestedAmount: number; purpose: string; termMonths: number; status: string; decisionReason?: string | null; createdAt: string }; borrower: Borrower | null };
+type Loan = { id: number; borrower: Borrower | null; principal: number; monthlyPayment: number; outstandingBalance: number; nextDueDate: string; status: string; annualInterestRate: number; termMonths: number };
+type View = "overview" | "applications" | "borrowers" | "loans";
+type Stats = { pendingApplications: number; activeLoans: number; overdueAccounts: number; outstanding: number };
 
-  const AudioContextClass =
-    window.AudioContext ||
-    (window as typeof window & { webkitAudioContext?: typeof AudioContext })
-      .webkitAudioContext;
-  if (!AudioContextClass) return;
-
-  const context = new AudioContextClass();
-  const oscillator = context.createOscillator();
-  const gain = context.createGain();
-  oscillator.type = "sine";
-  oscillator.frequency.setValueAtTime(frequency, context.currentTime);
-  gain.gain.setValueAtTime(0.08, context.currentTime);
-  gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + duration);
-  oscillator.connect(gain);
-  gain.connect(context.destination);
-  oscillator.start();
-  oscillator.stop(context.currentTime + duration);
-  oscillator.addEventListener("ended", () => void context.close(), { once: true });
-}
+const money = (value: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(value);
+const date = (value: string) => new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" }).format(new Date(value));
 
 export default function Home() {
-  const [firstNumber, setFirstNumber] = useState("");
-  const [secondNumber, setSecondNumber] = useState("");
-  const [result, setResult] = useState<number | null>(null);
-  const [error, setError] = useState("");
+  const [view, setView] = useState<View>("overview");
+  const [applications, setApplications] = useState<Application[]>([]);
+  const [borrowers, setBorrowers] = useState<Borrower[]>([]);
+  const [loans, setLoans] = useState<Loan[]>([]);
+  const [stats, setStats] = useState({ pendingApplications: 0, activeLoans: 0, overdueAccounts: 0, outstanding: 0 });
+  const [loading, setLoading] = useState(true);
+  const [notice, setNotice] = useState("");
+  const [showBorrower, setShowBorrower] = useState(false);
+  const [showApplication, setShowApplication] = useState(false);
+  const [selected, setSelected] = useState<Application | null>(null);
 
-  function handleCalculate(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const first = Number(firstNumber);
-    const second = Number(secondNumber);
-
-    if (!firstNumber.trim() || !secondNumber.trim() || !Number.isFinite(first) || !Number.isFinite(second)) {
-      setError("Enter two valid numbers to calculate.");
-      setResult(null);
-      playTone(180, 0.18);
-      return;
-    }
-
-    setError("");
-    setResult(first + second);
-    playTone(660);
+  async function refresh() {
+    setLoading(true);
+    const [dashboard, appRows, borrowerRows, loanRows] = await Promise.all([fetch("/api/dashboard").then((r) => r.json()), fetch("/api/applications").then((r) => r.json()), fetch("/api/borrowers").then((r) => r.json()), fetch("/api/loans").then((r) => r.json())]);
+    setStats(dashboard); setApplications(appRows); setBorrowers(borrowerRows); setLoans(loanRows); setLoading(false);
   }
+  useEffect(() => { void refresh(); }, []);
 
-  function handleClear() {
-    setFirstNumber("");
-    setSecondNumber("");
-    setResult(null);
-    setError("");
-    playTone(330, 0.1);
+  async function submitBorrower(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); const data = Object.fromEntries(new FormData(event.currentTarget)); const response = await fetch("/api/borrowers", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+    if (!response.ok) { setNotice("Please check the borrower details."); return; } setShowBorrower(false); setNotice("Borrower added successfully."); event.currentTarget.reset(); void refresh();
   }
+  async function submitApplication(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); const data = Object.fromEntries(new FormData(event.currentTarget)); const response = await fetch("/api/applications", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...data, borrowerId: Number(data.borrowerId), requestedAmount: Number(data.requestedAmount), termMonths: Number(data.termMonths) }) });
+    if (!response.ok) { setNotice("Please check the application details."); return; } setShowApplication(false); setNotice("Application added to the review queue."); event.currentTarget.reset(); void refresh();
+  }
+  async function decide(decision: "approved" | "declined") {
+    if (!selected) return; const payload = decision === "approved" ? { decision, principal: selected.application.requestedAmount, annualInterestRate: 8.5, termMonths: selected.application.termMonths, reason: "Reviewed by lending team" } : { decision, reason: "Does not meet current lending criteria" };
+    const response = await fetch(`/api/applications/${selected.application.id}/decision`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }); setSelected(null); setNotice(response.ok ? `Application ${decision}.` : "This application could not be updated."); void refresh();
+  }
+  async function recordPayment(loan: Loan) { const amount = Number(window.prompt(`Payment amount for ${loan.borrower?.name ?? "borrower"}`, loan.monthlyPayment.toFixed(2))); if (!Number.isFinite(amount) || amount <= 0) return; const response = await fetch(`/api/loans/${loan.id}/payments`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ amount, note: "Recorded by lending team" }) }); setNotice(response.ok ? "Payment recorded and balance updated." : "Payment could not be recorded."); void refresh(); }
 
-  return (
-    <main className="calculator-shell">
-      <section className="calculator-card" aria-labelledby="page-title">
-        <header className="calculator-header">
-          <div className="brand-mark" aria-hidden="true">+</div>
-          <div>
-            <p className="eyebrow">Quick math, clear mind</p>
-            <h1 id="page-title">Add it up.</h1>
-          </div>
-        </header>
-
-        <p className="intro">A simple space for the numbers that need an answer.</p>
-
-        <form className="calculator-form" onSubmit={handleCalculate} noValidate>
-          <div className="input-row">
-            <label className="number-field">
-              <span>First number</span>
-              <input
-                type="number"
-                inputMode="decimal"
-                value={firstNumber}
-                onChange={(event) => setFirstNumber(event.target.value)}
-                placeholder="0"
-                aria-label="First number"
-              />
-            </label>
-            <span className="operator" aria-hidden="true">+</span>
-            <label className="number-field">
-              <span>Second number</span>
-              <input
-                type="number"
-                inputMode="decimal"
-                value={secondNumber}
-                onChange={(event) => setSecondNumber(event.target.value)}
-                placeholder="0"
-                aria-label="Second number"
-              />
-            </label>
-          </div>
-
-          <div className="form-actions">
-            <button className="calculate-button" type="submit">
-              Calculate <span aria-hidden="true">→</span>
-            </button>
-            <button className="clear-button" type="button" onClick={handleClear}>Clear</button>
-          </div>
-        </form>
-
-        <div className={`result-panel${result !== null ? " result-ready" : ""}`} aria-live="polite">
-          <span className="result-label">Your result</span>
-          {error ? <p className="error-message" role="alert">{error}</p> : <strong>{result ?? "—"}</strong>}
-        </div>
-
-        <footer className="calculator-footer">
-          <span className="status-dot" aria-hidden="true" />
-          <span>Sound feedback is on</span>
-        </footer>
-      </section>
-    </main>
-  );
+  return <main className="app-shell"><aside className="sidebar"><div className="brand"><span className="brand-mark">C</span><span>Credence</span></div><p className="workspace-label">LENDING OPERATIONS</p><nav aria-label="Main navigation">{(["overview", "applications", "borrowers", "loans"] as View[]).map((item) => <button key={item} className={view === item ? "nav-item active" : "nav-item"} onClick={() => setView(item)}><span className={`nav-icon ${item}`} aria-hidden="true" />{item[0].toUpperCase() + item.slice(1)}</button>)}</nav><div className="sidebar-bottom"><div className="user-avatar">MC</div><div><strong>Maya Chen</strong><span>Credit manager</span></div><span className="more">•••</span></div></aside><section className="content"><header className="topbar"><div><p className="breadcrumb">Workspace / {view}</p><h1>{view === "overview" ? "Good morning, Maya" : view[0].toUpperCase() + view.slice(1)}</h1></div><div className="top-actions"><button className="icon-button" aria-label="Notifications">◌</button><button className="outline-button" onClick={() => setShowBorrower(true)}>+ New borrower</button><button className="primary-button" onClick={() => setShowApplication(true)}>+ New application</button></div></header>{notice && <div className="notice" role="status">{notice}<button onClick={() => setNotice("")} aria-label="Dismiss">×</button></div>}{loading ? <div className="loading-state"><span className="spinner" />Loading your portfolio…</div> : <>{view === "overview" && <Overview stats={stats} applications={applications} loans={loans} onSelect={setSelected} onView={setView} onPayment={recordPayment} />}{view === "applications" && <Applications rows={applications} onSelect={setSelected} />}{view === "borrowers" && <Borrowers rows={borrowers} />}{view === "loans" && <Loans rows={loans} onPayment={recordPayment} />}</>}</section>{showBorrower && <Modal title="Add borrower" onClose={() => setShowBorrower(false)}><form className="modal-form" onSubmit={submitBorrower}><Field name="name" label="Full name" placeholder="e.g. Amara Okafor" /><Field name="email" label="Email" type="email" placeholder="name@example.com" /><Field name="phone" label="Phone" placeholder="+1 (555) 000-0000" /><Field name="address" label="Address" placeholder="Street, city, state" /><button className="primary-button full" type="submit">Create borrower</button></form></Modal>}{showApplication && <Modal title="New credit application" onClose={() => setShowApplication(false)}><form className="modal-form" onSubmit={submitApplication}><label>Borrower<select name="borrowerId" required><option value="">Select borrower</option>{borrowers.map((borrower) => <option key={borrower.id} value={borrower.id}>{borrower.name}</option>)}</select></label><Field name="requestedAmount" label="Requested amount" type="number" placeholder="12000" /><Field name="purpose" label="Purpose" placeholder="Equipment upgrade" /><Field name="termMonths" label="Term (months)" type="number" placeholder="24" /><button className="primary-button full" type="submit">Submit application</button></form></Modal>}{selected && <Modal title={`Review application #${selected.application.id.toString().padStart(4, "0")}`} onClose={() => setSelected(null)}><div className="review-card"><div className="review-person"><div className="large-avatar">{selected.borrower?.name.split(" ").map((part) => part[0]).join("")}</div><div><h3>{selected.borrower?.name}</h3><p>{selected.borrower?.email}</p></div></div><div className="review-grid"><div><span>Requested</span><strong>{money(selected.application.requestedAmount)}</strong></div><div><span>Purpose</span><strong>{selected.application.purpose}</strong></div><div><span>Term</span><strong>{selected.application.termMonths} months</strong></div></div><p className="decision-note">Approval will use a fixed 8.5% annual rate and create a repayment schedule automatically.</p></div><div className="modal-actions"><button className="danger-button" onClick={() => void decide("declined")}>Decline</button><button className="primary-button" onClick={() => void decide("approved")}>Approve application</button></div></Modal>}</main>;
 }
+
+function Overview({ stats, applications, loans, onSelect, onView, onPayment }: { stats: Stats; applications: Application[]; loans: Loan[]; onSelect: (row: Application) => void; onView: (view: View) => void; onPayment: (loan: Loan) => void }) { return <div className="page-body"><div className="metric-grid"><Metric label="Pending applications" value={stats.pendingApplications} detail="Need your review" tone="amber" /><Metric label="Active loans" value={stats.activeLoans} detail="Across your portfolio" tone="green" /><Metric label="Overdue accounts" value={stats.overdueAccounts} detail="Require attention" tone="red" /><Metric label="Outstanding balance" value={money(stats.outstanding)} detail="Total to collect" tone="ink" /></div><div className="section-heading"><div><p className="eyebrow">WORK QUEUE</p><h2>Needs your attention</h2></div><button className="text-button" onClick={() => onView("applications")}>View all applications →</button></div><section className="panel"><div className="panel-header"><strong>Recent applications</strong><span className="muted">Latest activity</span></div>{applications.slice(0, 4).map((row) => <ApplicationRow key={row.application.id} row={row} onClick={() => row.application.status === "pending" && onSelect(row)} />)}</section><div className="split-grid"><section className="panel"><div className="panel-header"><strong>Active loans</strong><button className="text-button" onClick={() => onView("loans")}>See all</button></div>{loans.slice(0, 3).map((loan) => <LoanRow key={loan.id} loan={loan} onPayment={() => onPayment(loan)} />)}</section><section className="insight-card"><span className="insight-icon">↗</span><p className="eyebrow">PORTFOLIO HEALTH</p><h3>Strong repayment momentum</h3><p>Most accounts are on track this month. Keep reviewing applications to maintain a healthy pipeline.</p><button className="text-button">View portfolio insights →</button></section></div></div> }
+function Applications({ rows, onSelect }: { rows: Application[]; onSelect: (row: Application) => void }) { return <div className="page-body"><div className="section-heading"><div><p className="eyebrow">CREDIT INTAKE</p><h2>Application queue</h2></div><span className="count-pill">{rows.length} total</span></div><section className="panel table-panel"><div className="table-row table-head"><span>Applicant</span><span>Requested</span><span>Purpose</span><span>Submitted</span><span>Status</span></div>{rows.map((row) => <div className="table-row" key={row.application.id} onClick={() => row.application.status === "pending" && onSelect(row)}><span className="person-cell"><span className="avatar">{row.borrower?.name.split(" ").map((part) => part[0]).join("")}</span><strong>{row.borrower?.name}</strong></span><strong>{money(row.application.requestedAmount)}</strong><span>{row.application.purpose}</span><span>{date(row.application.createdAt)}</span><Status status={row.application.status} /></div>)}</section></div> }
+function Borrowers({ rows }: { rows: Borrower[] }) { return <div className="page-body"><div className="section-heading"><div><p className="eyebrow">CUSTOMER DIRECTORY</p><h2>Borrowers</h2></div><span className="count-pill">{rows.length} profiles</span></div><section className="panel table-panel"><div className="table-row table-head"><span>Name</span><span>Email</span><span>Phone</span><span>Address</span></div>{rows.map((row) => <div className="table-row" key={row.id}><span className="person-cell"><span className="avatar">{row.name.split(" ").map((part) => part[0]).join("")}</span><strong>{row.name}</strong></span><span>{row.email}</span><span>{row.phone}</span><span>{row.address}</span></div>)}</section></div> }
+function Loans({ rows, onPayment }: { rows: Loan[]; onPayment: (loan: Loan) => void }) { return <div className="page-body"><div className="section-heading"><div><p className="eyebrow">SERVICING</p><h2>Active loans</h2></div><span className="count-pill">{rows.length} accounts</span></div><section className="panel table-panel"><div className="table-row table-head"><span>Borrower</span><span>Principal</span><span>Monthly payment</span><span>Outstanding</span><span>Status</span><span /></div>{rows.map((loan) => <div className="table-row" key={loan.id}><span className="person-cell"><span className="avatar">{loan.borrower?.name.split(" ").map((part) => part[0]).join("")}</span><strong>{loan.borrower?.name}</strong></span><span>{money(loan.principal)}</span><span>{money(loan.monthlyPayment)}</span><strong>{money(loan.outstandingBalance)}</strong><Status status={loan.status} /><button className="small-button" onClick={() => onPayment(loan)}>Record payment</button></div>)}</section></div> }
+function ApplicationRow({ row, onClick }: { row: Application; onClick: () => void }) { return <button className="list-row" onClick={onClick}><span className="avatar">{row.borrower?.name.split(" ").map((part) => part[0]).join("")}</span><span className="row-main"><strong>{row.borrower?.name}</strong><small>{row.application.purpose} · {date(row.application.createdAt)}</small></span><strong>{money(row.application.requestedAmount)}</strong><Status status={row.application.status} /><span className="chevron">›</span></button> }
+function LoanRow({ loan, onPayment }: { loan: Loan; onPayment: () => void }) { return <div className="list-row"><span className="avatar">{loan.borrower?.name.split(" ").map((part) => part[0]).join("")}</span><span className="row-main"><strong>{loan.borrower?.name}</strong><small>Next payment · {date(loan.nextDueDate)}</small></span><strong>{money(loan.outstandingBalance)}</strong><button className="small-button" onClick={onPayment}>Record payment</button></div> }
+function Metric({ label, value, detail, tone }: { label: string; value: string | number; detail: string; tone: string }) { return <article className={`metric-card ${tone}`}><span className="metric-dot" /><p>{label}</p><strong>{value}</strong><small>{detail}</small></article> }
+function Status({ status }: { status: string }) { return <span className={`status ${status}`}><span />{status.replace("_", " ")}</span> }
+function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) { return <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div className="modal-header"><h2 id="modal-title">{title}</h2><button className="close-button" onClick={onClose} aria-label="Close">×</button></div>{children}</section></div> }
+function Field({ name, label, type = "text", placeholder }: { name: string; label: string; type?: string; placeholder: string }) { return <label>{label}<input name={name} type={type} placeholder={placeholder} required /></label> }

@@ -39,3 +39,16 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# local database
+/data
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# crash artifacts
+core
+core.*
+*.heapsnapshot
+report.*.json
+isolate-*.log
